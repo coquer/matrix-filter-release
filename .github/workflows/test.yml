@@ -2,11 +2,11 @@ name: Test
 on:
   push:
     branches:
-      - solido
+      - master
 
   pull_request:
     branches:
-      - solido
+      - master
 
 jobs:
   test-github-actions:
