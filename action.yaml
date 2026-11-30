@@ -2,23 +2,24 @@ name: Matrix filter release
 description: 'Simple application to allow release of mono-repos deployments'
 inputs:
   token:
-    description: 'Github token'
-    required: true
+    description: 'GitHub token'
+    required: false
+    default: ${{ github.token }}
   list:
-    description: 'List to filter'
+    description: 'Path to the JSON list file'
     required: true
   ref:
     description: 'Ref, example master or branch name'
     required: false
   repository:
-    description: 'Repository name'
+    description: 'owner/repo, defaults to the current repository'
     required: false
   filter_by:
-    description: 'Filter by, to support complex json object paths for example: service.name'
+    description: 'Field (dot path allowed, e.g. service.name) matched against changed top-level directories'
     required: false
     default: 'service'
   is_slice:
-    description: 'Is slice, to support slice of the list'
+    description: 'When true, select names from the array or object keys at filter_by instead of list items'
     required: false
     default: 'false'
 outputs:

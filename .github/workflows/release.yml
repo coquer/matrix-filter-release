@@ -5,17 +5,59 @@ on:
     branches:
       - solido
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  build-dist:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint and unit tests
+        run: npm test
+
+      - name: Build dist
+        run: npm run package
+
+      - name: Commit updated dist
+        run: |
+          git add dist
+          if git diff --cached --quiet -- dist; then
+            echo "dist is up to date"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "build: update dist"
+          git pull --rebase origin solido
+          git push origin HEAD:solido
+
   release-management:
+    needs: build-dist
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
       pull-requests: write
     outputs:
-        release-to-prod: ${{ steps.release.outputs.release_created }}
-        tag: ${{ steps.release.outputs.tag_name }}
-        sha: ${{ steps.release.outputs.sha }}
+      release-to-prod: ${{ steps.release.outputs.release_created }}
+      tag: ${{ steps.release.outputs.tag_name }}
+      sha: ${{ steps.release.outputs.sha }}
     steps:
       - name: Manage release
         id: release

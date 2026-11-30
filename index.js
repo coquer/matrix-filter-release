@@ -1,193 +1,76 @@
 import * as core from '@actions/core';
+import * as github from '@actions/github';
 import fs from 'node:fs';
-import { Octokit } from '@octokit/rest'
-import { HttpsProxyAgent } from 'https-proxy-agent';
-
-const GH_API_URL = 'https://api.github.com';
+import {candidates, changedDirs, prNumberFromRef} from './lib.js';
 
 async function run() {
   const inputs = {
     token: core.getInput('token') || process.env.GITHUB_TOKEN,
     list: core.getInput('list') || process.env.MATRIX_LIST,
-    ref: core.getInput('ref') || process.env.GITHUB_REF_NAME,
-    repository: core.getInput('repository') || process.env.GITHUB_REPOSITORY,
-    is_slice: core.getInput('is_slice') || process.env.IS_SLICE,
-    filter_by: core.getInput('filter_by') || process.env.FILTER_BY
-  }
+    ref: core.getInput('ref') || process.env.GITHUB_REF_NAME || '',
+    repository: core.getInput('repository') || process.env.GITHUB_REPOSITORY || '',
+    isSlice: (core.getInput('is_slice') || process.env.IS_SLICE) === 'true',
+    filterBy: core.getInput('filter_by') || process.env.FILTER_BY || 'service',
+  };
 
-  core.info('list: ' + inputs.list);
-  core.info('ref: ' + inputs.ref);
-  core.info('repository: ' + inputs.repository);
-  core.info('filter_by: ' + inputs.filter_by);
+  core.info(`list: ${inputs.list}`);
+  core.info(`ref: ${inputs.ref}`);
+  core.info(`repository: ${inputs.repository}`);
+  core.info(`filter_by: ${inputs.filterBy}`);
 
-  if (!inputs.token) {
-    core.setFailed('No token provided');
+  if (!inputs.token) return core.setFailed('No token provided');
+  if (!inputs.list) return core.setFailed('No list provided');
+
+  const [owner, repo, ...rest] = inputs.repository.split('/');
+  if (!owner || !repo || rest.length) return core.setFailed(`Invalid repository: "${inputs.repository}"`);
+
+  const pairs = candidates(JSON.parse(await fs.promises.readFile(inputs.list, 'utf8')), inputs.filterBy, inputs.isSlice);
+  const octokit = github.getOctokit(inputs.token);
+
+  const basehead = await getBaseHead(octokit, owner, repo, inputs.ref);
+  if (!basehead) {
+    // First release: nothing to diff against, so everything is selected.
+    core.info('No tags found in the repository, returning full list');
+    core.setOutput('filtered', JSON.stringify(pairs.map(([, value]) => value)));
     return;
   }
 
-  if (!inputs.list) {
-    core.setFailed('No list provided');
-    return;
-  }
+  const {data} = await octokit.rest.repos.compareCommitsWithBasehead({owner, repo, basehead});
+  // ponytail: compare returns at most 300 files; a bigger diff can miss services.
+  if ((data.files?.length ?? 0) >= 300) core.warning('Diff has 300+ files; GitHub truncates the list, some changes may be missed');
 
-  const content = await fs.promises.readFile(inputs.list, 'utf8')
+  const dirs = changedDirs((data.files ?? []).map((f) => f.filename));
+  core.info(`changed dirs: ${[...dirs].join(', ')}`);
 
-  if (!content) {
-    core.setFailed('No content in the list');
-    return;
-  }
-
-  // noinspection JSCheckFunctionSignatures
-  const list = JSON.parse(content);
-
-  if (!list) {
-    core.setFailed('Invalid list');
-    return;
-  }
-
-  const proxyUrl = process.env.HTTPS_PROXY || process.env.https_proxy;
-  const octokit = new Octokit({
-    auth: inputs.token,
-    baseUrl: GH_API_URL,
-    ...(proxyUrl ? { request: { agent: new HttpsProxyAgent(proxyUrl) } } : {})
-  });
-
-  const repository = inputs.repository.split('/');
-
-  if (repository.length !== 2) {
-    core.setFailed('Invalid repository');
-    return;
-  }
-
-  const owner = repository[0];
-  const repo = repository[1];
-
-  try {
-    const response = await octokit.repos.compareCommitsWithBasehead({
-      owner,
-      repo,
-      basehead: await getBaseHead(octokit, owner, repo, inputs.ref)
-    });
-
-    const files = response.data.files;
-
-    if (!files) {
-      core.info('No files changed in the commit');
-      core.setOutput('filtered', '[]');
-      return;
-    }
-
-    const resultFileChanges = files.map((file) => file.filename);
-    const filtered = resultFileChanges
-        .filter((item, index) => resultFileChanges.indexOf(item) === index)
-        .filter((file) => file.includes('/'))
-        .map((file) => file.substr(0, file.indexOf('/')))
-        .filter((item) => item.length > 0);
-    const uniqueDirs = filtered.filter((item, index) => filtered.indexOf(item) === index);
-
-    const filterBy = inputs.filter_by;
-    const isSlice = inputs.is_slice === 'true';
-
-    let filteredMatrix = null;
-
-    if (false === isSlice) {
-      filteredMatrix = list.filter(({service}) => uniqueDirs.includes(service));
-    } else {
-      let selectedItem = list[filterBy];
-
-      if (selectedItem === undefined || selectedItem === null) {
-        core.setFailed(`filter_by key '${filterBy}' not found in list`);
-        return;
-      }
-
-      if (typeof selectedItem === 'object' && !Array.isArray(selectedItem) && selectedItem[Object.keys(selectedItem)[0]] instanceof Object) {
-        selectedItem = Object.keys(selectedItem);
-      }
-
-      if (!Array.isArray(selectedItem)) {
-        selectedItem = [selectedItem];
-      }
-
-      filteredMatrix = selectedItem.filter((key) => uniqueDirs.includes(key));
-    }
-
-    core.setOutput('filtered', JSON.stringify(filteredMatrix));
-  } catch (error) {
-    if (error.message && error.message.includes('No tags found')) {
-      core.info('No tags found in the repository, returning full list');
-      core.setOutput('filtered', JSON.stringify(list));
-    } else {
-      core.setFailed(`Action failed: ${error.message}`);
-    }
-  }
+  core.setOutput('filtered', JSON.stringify(pairs.filter(([name]) => dirs.has(name)).map(([, value]) => value)));
 }
 
+// Returns null when on the default branch and the repo has no tags yet.
 async function getBaseHead(octokit, owner, repo, ref) {
-  const defaultBranch = await getDefaultBranch(octokit, owner, repo);
-  const lastTag = await getLastTag(octokit, owner, repo);
-  const reference = await calculateRef(octokit, owner, repo, ref);
+  const {data: repoData} = await octokit.rest.repos.get({owner, repo});
+  const defaultBranch = repoData.default_branch;
+  const reference = await resolveRef(octokit, owner, repo, ref);
 
-  core.info('defaultBranch: ' + defaultBranch);
-  core.info('lastTag: ' + lastTag);
-  core.info('reference: ' + reference);
+  core.info(`defaultBranch: ${defaultBranch}`);
+  core.info(`reference: ${reference}`);
 
-  if (reference === defaultBranch) {
-    if (lastTag === '') {
-      throw new Error('No tags found in the repository');
-    }
+  if (reference !== defaultBranch) return `${defaultBranch}...${reference}`;
 
-    core.info('diff: ' + `${lastTag}...${defaultBranch}`);
-    return `${lastTag}...${defaultBranch}`;
-  }
+  // ponytail: first tag the API lists, not necessarily the newest by version or date.
+  const {data: tags} = await octokit.rest.repos.listTags({owner, repo, per_page: 1});
+  if (tags.length === 0) return null;
 
-  return `${defaultBranch}...${reference}`;
+  core.info(`lastTag: ${tags[0].name}`);
+  return `${tags[0].name}...${defaultBranch}`;
 }
 
-async function calculateRef(octokit, owner, repo, ref) {
-  const refParts = ref.split('/');
+// Pull request refs ("123/merge") resolve to the PR head SHA.
+async function resolveRef(octokit, owner, repo, ref) {
+  const prNumber = prNumberFromRef(ref);
+  if (prNumber === null) return ref;
 
-  if (refParts.length === 2 || refParts.length === 3) {
-    const prNumber = refParts[0];
-    const merge = refParts[1];
-
-    if (isNaN(prNumber) || merge !== 'merge') {
-      return ref;
-    }
-
-    const {data} = await octokit.pulls.get({
-      owner,
-      repo,
-      pull_number: prNumber
-    });
-
-    return data.head.sha;
-  }
-
-  return ref;
+  const {data} = await octokit.rest.pulls.get({owner, repo, pull_number: prNumber});
+  return data.head.sha;
 }
 
-async function getDefaultBranch(octokit, owner, repo) {
-  const {data} = await octokit.repos.get({
-    owner,
-    repo
-  });
-
-  return data.default_branch;
-}
-
-async function getLastTag(octokit, owner, repo) {
-  const {data} = await octokit.repos.listTags({
-    owner,
-    repo
-  });
-
-  if (data.length === 0) {
-    return '';
-  }
-
-  return data[0].name;
-}
-
-run().catch((error) => {
-  core.setFailed(error.message);
-});
+run().catch((error) => core.setFailed(`Action failed: ${error.message}`));
