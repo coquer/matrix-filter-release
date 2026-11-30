@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.0](https://github.com/coquer/matrix-filter-release/compare/v1.3.0...v1.4.0) (2026-11-30)
+
+
+### Features
+
+* patch and bug crushing ([7f91063](https://github.com/coquer/matrix-filter-release/commit/7f91063299a4be3e3c17754f27588f1a199bc5f0))
+
 ## [1.3.0](https://github.com/coquer/matrix-filter-release/compare/v1.2.0...v1.3.0) (2026-05-18)
 
 
