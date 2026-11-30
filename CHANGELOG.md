@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.1](https://github.com/coquer/matrix-filter-release/compare/v1.4.0...v1.4.1) (2026-11-30)
+
+
+### Miscellaneous
+
+* switch default branch from solido to master ([804a754](https://github.com/coquer/matrix-filter-release/commit/804a75467cf914ad6691a3eb9420b8416b787aef))
+
 ## [1.4.0](https://github.com/coquer/matrix-filter-release/compare/v1.3.0...v1.4.0) (2026-11-30)
 
 
